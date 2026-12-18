@@ -1,0 +1,44 @@
+name: Verify Matrix 2026121803
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Reassemble and verify exported files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/releases/488460616/assets > assets.json
+          for ext in exe apk; do
+            n=ProjectMatrix.$ext
+            id=$(jq -er --arg n "$n.delta" '.[]|select(.name==$n)|.id' assets.json)
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H "Accept: application/octet-stream" > "$n.delta"
+            curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v2026121601/$n" > "$n.old"
+          done
+          python3 - <<'PY'
+          import zlib,struct,hashlib
+          for ext,sha in [('exe','963e6719a260541996816f71c80631b036c7aa9aaaec2c5890cff87397a98793'),('apk','18a1591efcdc826692d6f1de73e388675f9d62377da9a10e5fe3d73301cdf507')]:
+              n='ProjectMatrix.'+ext
+              data=zlib.decompress(open(n+'.delta','rb').read())
+              src=open(n+'.old','rb')
+              i=0
+              with open(n,'wb') as f:
+                  while i<len(data):
+                      pos,length=struct.unpack_from('<iI',data,i)
+                      i+=8
+                      if pos<0:
+                          f.write(data[i:i+length])
+                          i+=length
+                      else:
+                          src.seek(pos)
+                          f.write(src.read(length))
+              assert hashlib.sha256(open(n,'rb').read()).hexdigest()==sha
+          PY
+          for ext in exe apk; do
+            n=ProjectMatrix.$ext
+            curl --fail --silent --show-error -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary "@$n" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/488460616/assets?name=$n" | jq '{name,size,digest}'
+          done
